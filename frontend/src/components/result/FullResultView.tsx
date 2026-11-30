@@ -244,12 +244,13 @@ export function FullResultView({ scan, onResetScan }: FullResultViewProps) {
 
       {/* Explainable AI & Counterfactuals */}
       <ExplainableAi
+        key={scan.id}
         counterfactuals={scan.counterfactuals}
+        featureAttributions={scan.feature_attributions}
         tokens={scan.tokens}
         indicators={scan.indicators}
         anatomy={scan.anatomy}
         homoglyphAnalysis={scan.homoglyph_analysis}
-        riskScore={scan.risk_score}
       />
 
       {/* Multi-Model Consensus Breakdown */}
