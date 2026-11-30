@@ -580,37 +580,81 @@ def evaluate_url(raw_url: str, model_name: str = "DistilBERT") -> Dict[str, Any]
     inference_ms = 8 if model_name.lower() == "distilbert" else (24 if model_name.lower() == "bert" else 38)
     elapsed_time = round((time.time() - start_time) * 1000 + inference_ms, 1)
 
-    # Counterfactual Explanations ("What Makes This URL Risky?")
+    # Feature Attribution Analysis (independent mathematical calculations from URL & model outputs)
+    feature_attributions = compute_feature_attributions(raw_url, anatomy, homo, tokens, ml_prob)
+
+    # Counterfactual Explanations ("What Would Lower Risk?")
+    # Derived from actual active indicator weights; never suggests misleading changes for LEGITIMATE URLs
+    # and never implies structural edits alone guarantee domain safety.
     counterfactuals = []
-    if homo["impersonated_brand"]:
-        counterfactuals.append({
-            "factor": "Brand Impersonation in Domain",
-            "delta_risk": -38,
-            "explanation": f"Replacing the spoofed '{homo['impersonated_brand']}' keyword with a neutral name reduces risk score by ~38%."
-        })
-    if matched_keywords:
-        counterfactuals.append({
-            "factor": "Credential / Authentication Path Keywords",
-            "delta_risk": -24,
-            "explanation": "Stripping sensitive action parameters (/verify-account, /login) reduces structural phishing weight by ~24%."
-        })
-    if anatomy["is_ip_host"]:
-        counterfactuals.append({
-            "factor": "Raw IP Address Host",
-            "delta_risk": -32,
-            "explanation": "Using a verified DNS domain name with public reputation records drops risk by ~32%."
-        })
-    if not anatomy["has_https"]:
-        counterfactuals.append({
-            "factor": "Missing TLS/HTTPS Certificate",
-            "delta_risk": -18,
-            "explanation": "Enforcing HTTPS and trusted CA certificate eliminates cleartext transmission penalties."
-        })
+    if prediction != "LEGITIMATE" and indicators:
+        indicator_map = {ind["id"]: ind for ind in indicators}
+        max_reducible = max(0, risk_score - 2)
+
+        if "brand_impersonation" in indicator_map:
+            delta = min(max_reducible, int(indicator_map["brand_impersonation"]["weight"]))
+            counterfactuals.append({
+                "factor": "Brand Impersonation in Domain",
+                "delta_risk": -delta,
+                "explanation": f"Removing the spoofed '{homo['impersonated_brand']}' reference reduces structural risk by {delta} points (note: URL structure alone does not verify domain legitimacy)."
+            })
+        if "userinfo_deception" in indicator_map:
+            delta = min(max_reducible, int(indicator_map["userinfo_deception"]["weight"]))
+            counterfactuals.append({
+                "factor": "Credential / Userinfo Masking (@)",
+                "delta_risk": -delta,
+                "explanation": f"Eliminating '@' authority masking removes {delta} points of deceptive host obfuscation weight."
+            })
+        if "homoglyph_attack" in indicator_map:
+            delta = min(max_reducible, int(indicator_map["homoglyph_attack"]["weight"]))
+            counterfactuals.append({
+                "factor": "Homoglyph / Punycode Characters",
+                "delta_risk": -delta,
+                "explanation": f"Replacing lookalike Unicode or Punycode (xn--) characters with standard ASCII removes {delta} points of spoofing weight."
+            })
+        if "credential_keywords" in indicator_map or "single_keyword" in indicator_map:
+            kw_ind = indicator_map.get("credential_keywords") or indicator_map["single_keyword"]
+            delta = min(max_reducible, int(kw_ind["weight"]))
+            counterfactuals.append({
+                "factor": "Credential / Authentication Keywords",
+                "delta_risk": -delta,
+                "explanation": f"Removing sensitive action keywords ({', '.join(matched_keywords[:3])}) lowers structural keyword weight by {delta} points."
+            })
+        if "ip_host" in indicator_map or "ip_host_internal" in indicator_map:
+            ip_ind = indicator_map.get("ip_host") or indicator_map["ip_host_internal"]
+            delta = min(max_reducible, int(ip_ind["weight"]))
+            counterfactuals.append({
+                "factor": "Raw IP Address Host",
+                "delta_risk": -delta,
+                "explanation": f"Hosting on a verifiable domain name instead of a raw IP address reduces structural risk by {delta} points."
+            })
+        if "insecure_http" in indicator_map:
+            delta = min(max_reducible, int(indicator_map["insecure_http"]["weight"]))
+            counterfactuals.append({
+                "factor": "Missing TLS/HTTPS Encryption",
+                "delta_risk": -delta,
+                "explanation": f"Using HTTPS with a valid TLS certificate removes {delta} points of transport-security penalty (though phishing sites can also use HTTPS)."
+            })
+        if "subdomain_depth" in indicator_map:
+            delta = min(max_reducible, int(indicator_map["subdomain_depth"]["weight"]))
+            counterfactuals.append({
+                "factor": "Deep Subdomain Nesting",
+                "delta_risk": -delta,
+                "explanation": f"Flattening nested subdomains removes {delta} points of domain-masking risk weight."
+            })
+        if "suspicious_tld" in indicator_map:
+            delta = min(max_reducible, int(indicator_map["suspicious_tld"]["weight"]))
+            counterfactuals.append({
+                "factor": "High-Risk TLD Extension",
+                "delta_risk": -delta,
+                "explanation": f"Using a standard registrar TLD instead of '{anatomy['tld']}' removes {delta} points of TLD correlation weight."
+            })
+
     if not counterfactuals:
         counterfactuals.append({
             "factor": "Clean Canonical Structure",
             "delta_risk": 0,
-            "explanation": "URL follows standard web navigation hierarchy with no malicious perturbation patterns."
+            "explanation": "URL follows standard web navigation hierarchy with no malicious structural drivers requiring mitigation."
         })
 
     # Multi-model consensus comparison
@@ -662,6 +706,7 @@ def evaluate_url(raw_url: str, model_name: str = "DistilBERT") -> Dict[str, Any]
         "novelty_score": novelty_score,
         "robustness_score": robustness_score,
         "homoglyph_analysis": homo,
+        "feature_attributions": feature_attributions,
         "live_probe": live_probe
     }
 

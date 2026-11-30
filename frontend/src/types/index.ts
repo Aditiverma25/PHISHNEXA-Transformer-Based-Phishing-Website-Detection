@@ -73,6 +73,13 @@ export interface HomoglyphAnalysis {
   similarity_score: number;
 }
 
+export interface FeatureAttributionItem {
+  key: string;
+  label: string;
+  pct: number;
+  desc: string;
+}
+
 export interface ScanResult {
   id: string;
   url: string;
@@ -94,6 +101,7 @@ export interface ScanResult {
   novelty_score: number;
   robustness_score: number;
   homoglyph_analysis: HomoglyphAnalysis;
+  feature_attributions?: FeatureAttributionItem[];
   user_id?: string | null;
   feedback?: string | null;
 }
