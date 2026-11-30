@@ -1,4 +1,4 @@
-import { Sparkles, Sliders, ArrowDownRight } from "lucide-react";
+import { Sparkles, Sliders, ArrowDownRight, CheckCircle2 } from "lucide-react";
 import type {
   CounterfactualItem,
   FeatureAttributionItem,
@@ -6,6 +6,7 @@ import type {
   ThreatIndicatorItem,
   URLAnatomy,
   HomoglyphAnalysis,
+  PredictionType,
 } from "@/types";
 import { useMemo } from "react";
 
@@ -16,6 +17,7 @@ interface ExplainableAiProps {
   indicators?: ThreatIndicatorItem[];
   anatomy?: URLAnatomy;
   homoglyphAnalysis?: HomoglyphAnalysis;
+  prediction?: PredictionType;
 }
 
 function clamp(val: number, min = 0, max = 100): number {
@@ -29,6 +31,7 @@ export function ExplainableAi({
   indicators,
   anatomy,
   homoglyphAnalysis,
+  prediction,
 }: ExplainableAiProps) {
   const featureWeights = useMemo(() => {
     // Prefer backend-computed feature attributions from the actual analysis pipeline
