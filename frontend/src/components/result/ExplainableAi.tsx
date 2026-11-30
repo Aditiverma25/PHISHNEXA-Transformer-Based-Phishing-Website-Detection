@@ -155,7 +155,7 @@ export function ExplainableAi({
           </div>
         </div>
         <span className="text-[11px] font-mono bg-[#0B3B40] text-[#00ADB5] px-2.5 py-1 rounded-xl border border-[#00ADB5]/30">
-          SHAP / Attention Fused
+          Tree-Path Attribution + Heuristics
         </span>
       </div>
 
@@ -200,7 +200,11 @@ export function ExplainableAi({
                 <span className="font-bold text-[#EEEEEE]">{cf.factor}</span>
                 <span className="text-[#22C55E] bg-[#22C55E]/10 px-2 py-0.5 rounded border border-[#22C55E]/30 flex items-center gap-1">
                   <ArrowDownRight className="w-3.5 h-3.5" />
-                  <span>{cf.delta_risk}% Risk Score</span>
+                  <span>
+                    {cf.original_risk !== undefined && cf.modified_risk !== undefined && cf.delta_risk !== 0
+                      ? `${cf.original_risk} → ${cf.modified_risk} (${cf.delta_risk} pts)`
+                      : `${cf.delta_risk}% Risk Score`}
+                  </span>
                 </span>
               </div>
               <p className="text-[#A8B0B8] text-[11px] leading-relaxed">
