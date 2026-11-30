@@ -251,6 +251,7 @@ export function FullResultView({ scan, onResetScan }: FullResultViewProps) {
         indicators={scan.indicators}
         anatomy={scan.anatomy}
         homoglyphAnalysis={scan.homoglyph_analysis}
+        prediction={scan.prediction}
       />
 
       {/* Multi-Model Consensus Breakdown */}

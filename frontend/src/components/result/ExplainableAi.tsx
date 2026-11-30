@@ -140,6 +140,9 @@ export function ExplainableAi({
     ];
   }, [featureAttributions, tokens, indicators, anatomy, homoglyphAnalysis]);
 
+  // Detect "all clear" state: legitimate URL with no anomalies detected in any dimension
+  const allClear = prediction === "LEGITIMATE" && featureWeights.every((f) => f.pct === 0);
+
   return (
     <div
       data-testid="explainable-ai-card"
@@ -167,23 +170,47 @@ export function ExplainableAi({
         <h4 className="text-xs uppercase font-mono font-semibold text-[#A8B0B8] tracking-wider">
           Top Model Attribution Factors
         </h4>
-        <div className="space-y-2.5">
-          {featureWeights.map((f, idx) => (
-            <div key={idx} className="space-y-1">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-[#EEEEEE] font-medium">{f.label}</span>
-                <span className="font-mono text-[#00ADB5] font-bold">{f.pct}%</span>
-              </div>
-              <div className="w-full bg-[#2B3139] h-2 rounded-full overflow-hidden border border-[#4A515A]">
-                <div
-                  className="bg-gradient-to-r from-[#00ADB5] to-[#19C3CC] h-full rounded-full transition-all duration-700"
-                  style={{ width: `${f.pct}%` }}
-                />
-              </div>
-              <div className="text-[10px] text-[#A8B0B8]">{f.desc}</div>
+
+        {allClear ? (
+          /* All-clear state: legitimate URL with zero anomalies in every dimension */
+          <div className="bg-[#0B3B40]/60 border border-[#22C55E]/30 rounded-xl p-4 space-y-2">
+            <div className="flex items-center gap-2 text-[#22C55E]">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span className="text-sm font-bold">Zero Anomalies Detected Across All Dimensions</span>
             </div>
-          ))}
-        </div>
+            <p className="text-[11px] text-[#A8B0B8] leading-relaxed">
+              The model found no suspicious token patterns, brand impersonation, homoglyph encoding, abnormal subdomain
+              depth, or excess lexical entropy in this URL. All five attribution factors scored 0 — consistent with the
+              LEGITIMATE classification.
+            </p>
+            <div className="grid grid-cols-1 gap-1.5 pt-1">
+              {featureWeights.map((f, idx) => (
+                <div key={idx} className="flex items-center justify-between text-[11px]">
+                  <span className="text-[#A8B0B8]">{f.label}</span>
+                  <span className="font-mono text-[#22C55E] font-semibold">✓ 0% — Clean</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {featureWeights.map((f, idx) => (
+              <div key={idx} className="space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[#EEEEEE] font-medium">{f.label}</span>
+                  <span className="font-mono text-[#00ADB5] font-bold">{f.pct}%</span>
+                </div>
+                <div className="w-full bg-[#2B3139] h-2 rounded-full overflow-hidden border border-[#4A515A]">
+                  <div
+                    className="bg-gradient-to-r from-[#00ADB5] to-[#19C3CC] h-full rounded-full transition-all duration-700"
+                    style={{ width: `${f.pct}%` }}
+                  />
+                </div>
+                <div className="text-[10px] text-[#A8B0B8]">{f.desc}</div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Counterfactuals Section */}
