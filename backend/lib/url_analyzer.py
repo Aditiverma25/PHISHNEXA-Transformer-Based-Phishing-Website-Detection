@@ -11,8 +11,10 @@ from lib.ml_model import ml_engine, TARGET_BRANDS, SUSPICIOUS_KEYWORDS, SUSPICIO
 
 HOMOGLYPH_MAP = {
     'а': 'a', 'с': 'c', 'е': 'e', 'о': 'o', 'р': 'p', 'ѕ': 's', 'х': 'x', 'у': 'y',
-    'і': 'i', 'ј': 'j', 'ԁ': 'd', 'ԛ': 'q', 'ԝ': 'w', '0': 'o', '1': 'l', '3': 'e',
-    '5': 's', '8': 'b', '@': 'a', '$': 's'
+    'і': 'i', 'ј': 'j', 'ԁ': 'd', 'ԛ': 'q', 'ԝ': 'w', 'ӏ': 'l', 'ɑ': 'a', 'ɡ': 'g',
+    'á': 'a', 'à': 'a', 'ä': 'a', 'â': 'a', 'é': 'e', 'è': 'e', 'ë': 'e',
+    'í': 'i', 'ì': 'i', 'ï': 'i', 'ó': 'o', 'ò': 'o', 'ö': 'o', 'ú': 'u', 'ù': 'u',
+    '0': 'o', '1': 'l', '3': 'e', '5': 's', '8': 'b', '@': 'a', '$': 's'
 }
 
 def calculate_entropy(text: str) -> float:
@@ -167,6 +169,19 @@ def detect_homoglyphs_and_impersonation(host: str, anatomy: Optional[Dict[str, A
     tld = anatomy.get("tld", "").lower()
     is_ip = anatomy.get("is_ip_host", False)
 
+    # Extract normalized SLD/subdomain from homoglyph-decoded host for brand spoofing checks
+    norm_parts = [p for p in normalized_host.split('.') if p]
+    if not is_ip and len(norm_parts) >= 2:
+        if len(norm_parts) > 2 and norm_parts[-2] in ["co", "com", "org", "gov", "edu", "net", "ac", "ne"] and len(norm_parts[-1]) <= 3:
+            norm_sld = norm_parts[-3]
+            norm_sub = ".".join(norm_parts[:-3])
+        else:
+            norm_sld = norm_parts[-2]
+            norm_sub = ".".join(norm_parts[:-2])
+    else:
+        norm_sld = sld
+        norm_sub = subdomain
+
     # Brand matching
     impersonated_brand = None
     similarity_score = 0.0
@@ -178,23 +193,32 @@ def detect_homoglyphs_and_impersonation(host: str, anatomy: Optional[Dict[str, A
             similarity_score = 0.95
             break
 
-        # 2. Brand present in subdomain, but registered SLD is different
-        if subdomain and (brand in subdomain or brand in subdomain.replace("-", "").replace(".", "")):
+        # 2. Brand present in subdomain (raw or homoglyph-normalized), but registered SLD is different
+        if subdomain and (
+            brand in subdomain
+            or brand in subdomain.replace("-", "").replace(".", "")
+            or brand in norm_sub
+            or brand in norm_sub.replace("-", "").replace(".", "")
+        ):
             if sld != brand and not (sld == "microsoftonline" and brand == "microsoft"):
                 impersonated_brand = brand
                 similarity_score = 0.95
                 break
 
-        # 3. Check registered domain SLD
+        # 3. Check registered domain SLD (including homoglyph-normalized SLD when Punycode/Unicode spoofing is present)
         if not is_ip and sld:
-            if sld == brand:
+            if (has_homoglyphs or punycode) and (norm_sld == brand or brand in norm_sld):
+                impersonated_brand = brand
+                similarity_score = 0.96
+                break
+            elif sld == brand:
                 # Authentic brand SLD, but registered under suspicious/disposable TLD
                 if any(tld.lower() == stld for stld in SUSPICIOUS_TLDS):
                     impersonated_brand = brand
                     similarity_score = 0.90
                     break
                 # Otherwise, legitimate brand domain on standard or ccTLD (e.g. amazon.com, amazon.in, paypal.com)
-            elif brand in sld:
+            elif brand in sld or brand in norm_sld:
                 if sld == "microsoftonline" and brand == "microsoft":
                     pass # Legitimate Microsoft authentication root
                 else:
@@ -202,7 +226,7 @@ def detect_homoglyphs_and_impersonation(host: str, anatomy: Optional[Dict[str, A
                     similarity_score = 0.92
                     break
             else:
-                dist = levenshtein_distance(sld, brand)
+                dist = min(levenshtein_distance(sld, brand), levenshtein_distance(norm_sld, brand))
                 if dist == 1 and len(brand) >= 4:
                     impersonated_brand = brand
                     similarity_score = 0.88

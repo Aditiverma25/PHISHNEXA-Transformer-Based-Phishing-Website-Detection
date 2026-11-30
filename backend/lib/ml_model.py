@@ -29,6 +29,12 @@ SUSPICIOUS_TLDS = [
     ".vip", ".monster", ".gq", ".ml", ".cf", ".ga", ".tk", ".cc", ".buzz"
 ]
 
+FEATURE_NAMES = [
+    "url_length", "num_dots", "num_hyphens", "num_at", "num_question", "num_equal",
+    "num_slash", "num_digits", "entropy", "has_https", "is_ip", "num_subdomains",
+    "brand_present", "keyword_count", "has_suspicious_tld"
+]
+
 # Initialize HuggingFace Tokenizer dynamically
 hf_tokenizer = None
 try:
@@ -169,6 +175,49 @@ class PhishingMLModel:
             "ml_phishing_probability": round(phish_prob, 4),
             "ml_risk_score": int(round(phish_prob * 100)),
             "feature_vector": features[0].tolist()
+        }
+
+    def explain_prediction(self, url: str) -> Dict[str, Any]:
+        """
+        Compute exact local tree-path feature attributions (Saabas method)
+        across all trees in the RandomForestClassifier so that:
+            base_value + sum(feature_contributions.values()) == ml_phishing_probability
+        """
+        x = extract_features(url)
+        n_features = len(FEATURE_NAMES)
+        total_contribs = np.zeros(n_features, dtype=np.float64)
+        total_base = 0.0
+
+        estimators = getattr(self.rf_classifier, "estimators_", [])
+        for est in estimators:
+            tree = est.tree_
+            node = 0
+            # tree.value shape: (n_nodes, 1, n_classes)
+            root_val = tree.value[0][0]
+            root_sum = float(root_val.sum())
+            p_curr = float(root_val[1] / root_sum) if (len(root_val) > 1 and root_sum > 0) else 0.0
+            total_base += p_curr
+
+            while tree.children_left[node] != tree.children_right[node]:
+                feat_idx = int(tree.feature[node])
+                thresh = float(tree.threshold[node])
+                next_node = int(tree.children_left[node] if x[feat_idx] <= thresh else tree.children_right[node])
+                child_val = tree.value[next_node][0]
+                child_sum = float(child_val.sum())
+                p_next = float(child_val[1] / child_sum) if (len(child_val) > 1 and child_sum > 0) else 0.0
+                total_contribs[feat_idx] += (p_next - p_curr)
+                p_curr = p_next
+                node = next_node
+
+        n_trees = max(1, len(estimators))
+        base_value = total_base / n_trees
+        mean_contribs = total_contribs / n_trees
+        contributions = {name: round(float(mean_contribs[i]), 5) for i, name in enumerate(FEATURE_NAMES)}
+
+        return {
+            "base_value": round(float(base_value), 5),
+            "predicted_probability": round(float(base_value + mean_contribs.sum()), 5),
+            "contributions": contributions,
         }
 
     def tokenize_url(self, url: str) -> List[Dict[str, Any]]:
