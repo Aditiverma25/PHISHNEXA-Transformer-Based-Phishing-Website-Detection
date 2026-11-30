@@ -304,15 +304,23 @@ def compute_feature_attributions(
     homo: Dict[str, Any],
     tokens: List[Dict[str, Any]],
     ml_prob: float,
+    ml_explanation: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Compute independent, mathematically grounded anomaly/attribution scores (0-100%)
     for each of the 5 Explainable AI dimensions directly from URL features and
-    model outputs (no classification-based hardcoding or artificial floors).
+    model outputs, plus exact Random Forest tree-path local attributions (Saabas method).
     """
-    # 1. Transformer Contextual Token Attention
-    # Share of total token attention mass concentrated on suspicious/insecure tokens,
-    # blended with the trained classifier's phishing probability.
+    contribs = (ml_explanation or {}).get("contributions", {})
+
+    # Exact Random Forest tree-path contributions (signed probability deltas) grouped by dimension
+    rf_token_contrib = round((contribs.get("keyword_count", 0.0) + contribs.get("has_https", 0.0)) * 100.0, 1)
+    rf_brand_contrib = round(contribs.get("brand_present", 0.0) * 100.0, 1)
+    rf_puny_contrib = round(contribs.get("has_suspicious_tld", 0.0) * 100.0, 1)
+    rf_sub_contrib = round((contribs.get("num_subdomains", 0.0) + contribs.get("num_dots", 0.0) + contribs.get("num_at", 0.0) + contribs.get("num_slash", 0.0)) * 100.0, 1)
+    rf_entropy_contrib = round((contribs.get("entropy", 0.0) + contribs.get("url_length", 0.0) + contribs.get("num_hyphens", 0.0) + contribs.get("num_digits", 0.0) + contribs.get("num_question", 0.0) + contribs.get("num_equal", 0.0)) * 100.0, 1)
+
+    # 1. Transformer Contextual Token Attention (Token-level keyword/protocol attention + RF probability)
     if tokens:
         total_attn = sum(float(t.get("attention_weight", 0.0)) for t in tokens)
         high_risk_attn = sum(
@@ -328,7 +336,6 @@ def compute_feature_attributions(
     token_attention_pct = round(min(100.0, max(0.0, (0.65 * min(1.0, attn_share * 1.4) + 0.35 * ml_prob) * 100.0)))
 
     # 2. Targeted Brand Impersonation Proximity
-    # Derived directly from Levenshtein/impersonation similarity when unauthorized brand usage is detected.
     if homo.get("impersonated_brand"):
         brand_pct = round(min(100.0, max(0.0, float(homo.get("similarity_score", 0.0)) * 100.0)))
     else:
@@ -343,7 +350,6 @@ def compute_feature_attributions(
         punycode_pct = 0
 
     # 4. Subdomain Depth & Path Obfuscation
-    # Standard single 'www' subdomain is normal web convention (0 nesting penalty).
     raw_sub = anatomy.get("subdomain", "") or ""
     sub_labels = [s for s in raw_sub.split(".") if s and s != "(None)"]
     effective_depth = 0 if sub_labels == ["www"] else len(sub_labels)
@@ -354,9 +360,6 @@ def compute_feature_attributions(
     subdomain_path_pct = round(min(100.0, subdomain_score + excess_path_score + query_obfuscation + userinfo_penalty))
 
     # 5. Lexical & Character Entropy
-    # Standard English/ASCII URLs naturally fall in ~3.2-3.95 bits/char due to 'https://' + domain letters.
-    # Anomaly is measured as excess entropy above normal baseline (3.95 -> 4.85 bits),
-    # multi-hyphen domain obfuscation, and non-syntactic special characters / excess digits.
     entropy = float(anatomy.get("entropy", 0.0))
     excess_entropy = min(1.0, max(0.0, (entropy - 3.95) / (4.85 - 3.95))) * 55.0
     host_hyphens_score = min(1.0, (anatomy.get("host", "") or "").count("-") / 3.0) * 25.0
@@ -370,72 +373,73 @@ def compute_feature_attributions(
             "key": "token_attention",
             "label": "Transformer Contextual Token Attention",
             "pct": token_attention_pct,
-            "desc": "Suspicious token attention share & ML probability"
+            "rf_shap_delta": rf_token_contrib,
+            "desc": f"Token attention share ({round(attn_share * 100)}%) & RF tree-path delta ({rf_token_contrib:+.1f}%)"
         },
         {
             "key": "brand_impersonation",
             "label": "Targeted Brand Impersonation Proximity",
             "pct": brand_pct,
-            "desc": "Unauthorized brand similarity vs trusted roots"
+            "rf_shap_delta": rf_brand_contrib,
+            "desc": f"Unauthorized brand similarity vs trusted roots (RF delta: {rf_brand_contrib:+.1f}%)"
         },
         {
             "key": "punycode_homoglyph",
             "label": "Punycode & Homoglyph Anomaly",
             "pct": punycode_pct,
+            "rf_shap_delta": rf_puny_contrib,
             "desc": "Lookalike Unicode glyph & IDN (xn--) detection"
         },
         {
             "key": "subdomain_path",
             "label": "Subdomain Depth & Path Obfuscation",
             "pct": subdomain_path_pct,
-            "desc": "Hierarchy nesting, userinfo (@) & query depth"
+            "rf_shap_delta": rf_sub_contrib,
+            "desc": f"Hierarchy nesting, userinfo (@) & query depth (RF delta: {rf_sub_contrib:+.1f}%)"
         },
         {
             "key": "lexical_entropy",
             "label": "Lexical & Character Entropy",
             "pct": lexical_entropy_pct,
-            "desc": "Excess Shannon entropy above URL baseline & symbol density"
+            "rf_shap_delta": rf_entropy_contrib,
+            "desc": f"Excess Shannon entropy ({entropy:.2f} bits) & symbol density (RF delta: {rf_entropy_contrib:+.1f}%)"
         },
     ]
 
-def evaluate_url(raw_url: str, model_name: str = "DistilBERT") -> Dict[str, Any]:
-    start_time = time.time()
+
+TRUSTED_DOMAINS = [
+    "chatgpt.com", "openai.com", "claude.ai", "anthropic.com", "google.com", "youtube.com",
+    "github.com", "gitlab.com", "bitbucket.org", "microsoft.com", "apple.com", "amazon.com",
+    "wikipedia.org", "cloudflare.com", "stackoverflow.com", "mozilla.org", "stripe.com",
+    "huggingface.co", "vercel.app", "vercel.com", "netlify.app", "netlify.com", "pypi.org",
+    "npmjs.com", "w3schools.com", "medium.com", "x.com", "twitter.com", "linkedin.com",
+    "facebook.com", "instagram.com", "reddit.com", "tiktok.com", "whatsapp.com", "telegram.org",
+    "discord.com", "slack.com", "zoom.us", "notion.so", "figma.com", "miro.com", "trello.com",
+    "spotify.com", "netflix.com", "twitch.tv", "adobe.com", "dropbox.com", "google.co.in",
+    "google.co.uk", "bing.com", "duckduckgo.com", "yahoo.com", "paypal.com", "chase.com",
+    "bankofamerica.com", "wellsfargo.com", "citi.com", "binance.com", "coinbase.com",
+    "shopify.com", "dhl.com", "usps.com", "fedex.com", "steamcommunity.com", "steampowered.com", "roblox.com",
+    "microsoftonline.com"
+]
+
+
+def _score_url_components(raw_url: str) -> Dict[str, Any]:
+    """Pure, deterministic scoring pipeline (ML + heuristics) without network probing."""
     anatomy = parse_url_anatomy(raw_url)
     homo = detect_homoglyphs_and_impersonation(anatomy["host"], anatomy)
-    tokens = tokenize_url(raw_url, model_name)
-    live_probe = probe_live_url(anatomy["host"], anatomy["normalized_url"])
 
-    # Recognized authentic global internet root domains
-    trusted_domains = [
-        "chatgpt.com", "openai.com", "claude.ai", "anthropic.com", "google.com", "youtube.com",
-        "github.com", "gitlab.com", "bitbucket.org", "microsoft.com", "apple.com", "amazon.com",
-        "wikipedia.org", "cloudflare.com", "stackoverflow.com", "mozilla.org", "stripe.com",
-        "huggingface.co", "vercel.app", "vercel.com", "netlify.app", "netlify.com", "pypi.org",
-        "npmjs.com", "w3schools.com", "medium.com", "x.com", "twitter.com", "linkedin.com",
-        "facebook.com", "instagram.com", "reddit.com", "tiktok.com", "whatsapp.com", "telegram.org",
-        "discord.com", "slack.com", "zoom.us", "notion.so", "figma.com", "miro.com", "trello.com",
-        "spotify.com", "netflix.com", "twitch.tv", "adobe.com", "dropbox.com", "google.co.in",
-        "google.co.uk", "bing.com", "duckduckgo.com", "yahoo.com", "paypal.com", "chase.com",
-        "bankofamerica.com", "wellsfargo.com", "citi.com", "binance.com", "coinbase.com",
-        "shopify.com", "dhl.com", "usps.com", "fedex.com", "steamcommunity.com", "steampowered.com", "roblox.com",
-        "microsoftonline.com"
-    ]
-    # Check if domain matches trusted roots or authorized regional ccTLDs of trusted domains
-    trusted_slds = {td.split('.')[0] for td in trusted_domains if '.' in td}
-    is_trusted_root = any(anatomy["domain"].lower() == td or anatomy["domain"].lower().endswith("." + td) for td in trusted_domains)
+    trusted_slds = {td.split('.')[0] for td in TRUSTED_DOMAINS if '.' in td}
+    is_trusted_root = any(anatomy["domain"].lower() == td or anatomy["domain"].lower().endswith("." + td) for td in TRUSTED_DOMAINS)
     if not is_trusted_root and anatomy.get("sld", "").lower() in trusted_slds:
-        # Regional ccTLD check (e.g. amazon.in, google.de, paypal.ca) when not using a suspicious disposable TLD
         if not any(anatomy["tld"].lower() == stld for stld in SUSPICIOUS_TLDS):
             is_trusted_root = True
 
-    # Real ML Model prediction
     ml_res = ml_engine.predict_url(raw_url)
     ml_prob = ml_res["ml_phishing_probability"]
 
     indicators = []
-    risk_points = int(round(ml_prob * 60)) # Base score from trained ML model
+    risk_points = int(round(ml_prob * 60))
 
-    # Check for Userinfo / @ Credential Obfuscation
     if anatomy.get("has_userinfo"):
         risk_points += 35
         indicators.append({
@@ -447,7 +451,6 @@ def evaluate_url(raw_url: str, model_name: str = "DistilBERT") -> Dict[str, Any]
             "recommendation": "Do not trust domain names preceding '@' in URL strings."
         })
 
-    # 1. Check IP Host
     if anatomy["is_ip_host"]:
         if anatomy.get("is_internal_ip") or anatomy.get("is_doc_ip"):
             risk_points += 20
@@ -470,7 +473,6 @@ def evaluate_url(raw_url: str, model_name: str = "DistilBERT") -> Dict[str, Any]
                 "recommendation": "Avoid interacting with IP-hosted login portals."
             })
 
-    # 2. Check Protocol
     if not anatomy["has_https"]:
         risk_points += 22
         indicators.append({
@@ -482,7 +484,6 @@ def evaluate_url(raw_url: str, model_name: str = "DistilBERT") -> Dict[str, Any]
             "recommendation": "Never submit credentials or personal data over plain HTTP."
         })
 
-    # 3. Check Brand Impersonation / Typosquatting
     if homo["impersonated_brand"]:
         risk_points += 42
         indicators.append({
@@ -494,7 +495,6 @@ def evaluate_url(raw_url: str, model_name: str = "DistilBERT") -> Dict[str, Any]
             "recommendation": "Navigate to the brand's verified bookmark or search engine entry directly."
         })
 
-    # 4. Homoglyphs & Punycode
     if homo["is_punycode"] or homo["has_homoglyphs"]:
         risk_points += 38
         indicators.append({
@@ -506,7 +506,6 @@ def evaluate_url(raw_url: str, model_name: str = "DistilBERT") -> Dict[str, Any]
             "recommendation": "Verify the decoded host representation carefully before proceeding."
         })
 
-    # 5. Suspicious Keywords in Path or Subdomain
     matched_keywords = [kw for kw in SUSPICIOUS_KEYWORDS if kw in raw_url.lower()]
     if len(matched_keywords) >= 2:
         kw_risk = min(35, len(matched_keywords) * 12)
@@ -530,7 +529,6 @@ def evaluate_url(raw_url: str, model_name: str = "DistilBERT") -> Dict[str, Any]
             "recommendation": "Verify authentic SSL certificate identity."
         })
 
-    # 6. Excessive Subdomains or Length
     if len(anatomy["subdomain"].split('.')) > 2 and anatomy["subdomain"] != "":
         risk_points += 20
         indicators.append({
@@ -542,7 +540,6 @@ def evaluate_url(raw_url: str, model_name: str = "DistilBERT") -> Dict[str, Any]
             "recommendation": "Read domain from right to left to locate actual top-level authority."
         })
 
-    # 7. High Entropy or Length (only on unverified / untrusted domains)
     if not is_trusted_root and (anatomy["entropy"] > 4.5 or anatomy["url_length"] > 95):
         risk_points += 18
         indicators.append({
@@ -554,7 +551,6 @@ def evaluate_url(raw_url: str, model_name: str = "DistilBERT") -> Dict[str, Any]
             "recommendation": "Beware of unvetted URL shorteners and tokenized redirections."
         })
 
-    # 8. Suspicious TLD
     if any(anatomy["tld"].lower() == tld for tld in SUSPICIOUS_TLDS):
         risk_points += 15
         indicators.append({
@@ -566,7 +562,6 @@ def evaluate_url(raw_url: str, model_name: str = "DistilBERT") -> Dict[str, Any]
             "recommendation": "Exercise extra scrutiny on non-standard registrar extensions."
         })
 
-    # Distinguish suspicious IP-based URL structures from verified malicious activity
     if anatomy["is_ip_host"]:
         has_verified_malicious = bool(
             homo.get("impersonated_brand") or
@@ -576,109 +571,153 @@ def evaluate_url(raw_url: str, model_name: str = "DistilBERT") -> Dict[str, Any]
             len(matched_keywords) >= 2
         )
         if not has_verified_malicious:
-            # IP without brand impersonation or active attack payload is SUSPICIOUS, not confirmed PHISHING
             risk_points = min(risk_points, 52)
 
-    # Safe legitimate baseline discounts for verified trusted root domains
     if is_trusted_root and not homo["has_homoglyphs"] and not homo["is_punycode"] and not homo["impersonated_brand"] and anatomy["has_https"] and not anatomy["is_ip_host"]:
         risk_points = min(risk_points, 4)
         indicators = [ind for ind in indicators if ind["id"] in ["ip_host", "insecure_http", "brand_impersonation", "homoglyph_attack"]]
 
-    # Final Risk Score calculation (0 - 100)
     risk_score = min(100, max(2, risk_points))
-    
-    # Classification & Confidence
+    return {
+        "anatomy": anatomy,
+        "homo": homo,
+        "is_trusted_root": is_trusted_root,
+        "ml_prob": ml_prob,
+        "matched_keywords": matched_keywords,
+        "indicators": indicators,
+        "risk_score": risk_score,
+    }
+
+
+def evaluate_url(raw_url: str, model_name: str = "DistilBERT") -> Dict[str, Any]:
+    start_time = time.time()
+    scored = _score_url_components(raw_url)
+    anatomy = scored["anatomy"]
+    homo = scored["homo"]
+    ml_prob = scored["ml_prob"]
+    matched_keywords = scored["matched_keywords"]
+    indicators = scored["indicators"]
+    risk_score = scored["risk_score"]
+
+    tokens = tokenize_url(raw_url, model_name)
+    live_probe = probe_live_url(anatomy["host"], anatomy["normalized_url"])
+    ml_explanation = ml_engine.explain_prediction(raw_url)
+
+    # Classification & Confidence (separate metrics; no artificial 0.85/0.88 confidence floors)
     if risk_score >= 65:
         prediction = "PHISHING"
         risk_level = "CRITICAL" if risk_score >= 85 else "HIGH"
-        confidence = round(min(0.995, max(0.85, ml_prob if ml_prob > 0.5 else 0.88 + (risk_score / 1000.0))), 3)
+        confidence = round(min(0.999, max(0.50, 0.5 * ml_prob + 0.5 * (risk_score / 100.0))), 3)
     elif risk_score >= 35:
         prediction = "SUSPICIOUS"
         risk_level = "MEDIUM"
-        confidence = round(0.78 + ((risk_score - 35) / 300.0), 3)
+        confidence = round(min(0.85, max(0.50, 1.0 - abs(ml_prob - 0.5))), 3)
     else:
         prediction = "LEGITIMATE"
         risk_level = "SAFE"
-        confidence = round(min(0.995, max(0.88, (1 - ml_prob) if ml_prob < 0.5 else 0.92 + ((100 - risk_score) / 1200.0))), 3)
+        confidence = round(min(0.999, max(0.50, 0.5 * (1.0 - ml_prob) + 0.5 * ((100.0 - risk_score) / 100.0))), 3)
 
     inference_ms = 8 if model_name.lower() == "distilbert" else (24 if model_name.lower() == "bert" else 38)
     elapsed_time = round((time.time() - start_time) * 1000 + inference_ms, 1)
 
-    # Feature Attribution Analysis (independent mathematical calculations from URL & model outputs)
-    feature_attributions = compute_feature_attributions(raw_url, anatomy, homo, tokens, ml_prob)
+    # Feature Attribution Analysis (URL features + exact Random Forest tree-path contributions)
+    feature_attributions = compute_feature_attributions(raw_url, anatomy, homo, tokens, ml_prob, ml_explanation)
 
-    # Counterfactual Explanations ("What Would Lower Risk?")
-    # Derived from actual active indicator weights; never suggests misleading changes for LEGITIMATE URLs
-    # and never implies structural edits alone guarantee domain safety.
+    # Genuine Counterfactual Analysis: construct hypothetical modified URLs and recalculate risk_score
     counterfactuals = []
     if prediction != "LEGITIMATE" and indicators:
-        indicator_map = {ind["id"]: ind for ind in indicators}
-        max_reducible = max(0, risk_score - 2)
+        indicator_ids = {ind["id"] for ind in indicators}
+        parsed = urllib.parse.urlparse(anatomy["normalized_url"])
+        scheme = parsed.scheme or "https"
+        netloc = parsed.netloc
+        path = parsed.path or "/"
+        query = f"?{parsed.query}" if parsed.query else ""
 
-        if "brand_impersonation" in indicator_map:
-            delta = min(max_reducible, int(indicator_map["brand_impersonation"]["weight"]))
-            counterfactuals.append({
-                "factor": "Brand Impersonation in Domain",
-                "delta_risk": -delta,
-                "explanation": f"Removing the spoofed '{homo['impersonated_brand']}' reference reduces structural risk by {delta} points (note: URL structure alone does not verify domain legitimacy)."
-            })
-        if "userinfo_deception" in indicator_map:
-            delta = min(max_reducible, int(indicator_map["userinfo_deception"]["weight"]))
-            counterfactuals.append({
-                "factor": "Credential / Userinfo Masking (@)",
-                "delta_risk": -delta,
-                "explanation": f"Eliminating '@' authority masking removes {delta} points of deceptive host obfuscation weight."
-            })
-        if "homoglyph_attack" in indicator_map:
-            delta = min(max_reducible, int(indicator_map["homoglyph_attack"]["weight"]))
-            counterfactuals.append({
-                "factor": "Homoglyph / Punycode Characters",
-                "delta_risk": -delta,
-                "explanation": f"Replacing lookalike Unicode or Punycode (xn--) characters with standard ASCII removes {delta} points of spoofing weight."
-            })
-        if "credential_keywords" in indicator_map or "single_keyword" in indicator_map:
-            kw_ind = indicator_map.get("credential_keywords") or indicator_map["single_keyword"]
-            delta = min(max_reducible, int(kw_ind["weight"]))
-            counterfactuals.append({
-                "factor": "Credential / Authentication Keywords",
-                "delta_risk": -delta,
-                "explanation": f"Removing sensitive action keywords ({', '.join(matched_keywords[:3])}) lowers structural keyword weight by {delta} points."
-            })
-        if "ip_host" in indicator_map or "ip_host_internal" in indicator_map:
-            ip_ind = indicator_map.get("ip_host") or indicator_map["ip_host_internal"]
-            delta = min(max_reducible, int(ip_ind["weight"]))
-            counterfactuals.append({
-                "factor": "Raw IP Address Host",
-                "delta_risk": -delta,
-                "explanation": f"Hosting on a verifiable domain name instead of a raw IP address reduces structural risk by {delta} points."
-            })
-        if "insecure_http" in indicator_map:
-            delta = min(max_reducible, int(indicator_map["insecure_http"]["weight"]))
-            counterfactuals.append({
-                "factor": "Missing TLS/HTTPS Encryption",
-                "delta_risk": -delta,
-                "explanation": f"Using HTTPS with a valid TLS certificate removes {delta} points of transport-security penalty (though phishing sites can also use HTTPS)."
-            })
-        if "subdomain_depth" in indicator_map:
-            delta = min(max_reducible, int(indicator_map["subdomain_depth"]["weight"]))
-            counterfactuals.append({
-                "factor": "Deep Subdomain Nesting",
-                "delta_risk": -delta,
-                "explanation": f"Flattening nested subdomains removes {delta} points of domain-masking risk weight."
-            })
-        if "suspicious_tld" in indicator_map:
-            delta = min(max_reducible, int(indicator_map["suspicious_tld"]["weight"]))
-            counterfactuals.append({
-                "factor": "High-Risk TLD Extension",
-                "delta_risk": -delta,
-                "explanation": f"Using a standard registrar TLD instead of '{anatomy['tld']}' removes {delta} points of TLD correlation weight."
-            })
+        def _add_cf(factor: str, mod_url: str, desc_builder):
+            mod_score = _score_url_components(mod_url)["risk_score"]
+            delta = mod_score - risk_score
+            if delta < 0:
+                counterfactuals.append({
+                    "factor": factor,
+                    "original_risk": risk_score,
+                    "modified_risk": mod_score,
+                    "delta_risk": delta,
+                    "explanation": desc_builder(risk_score, mod_score, abs(delta))
+                })
+
+        if "brand_impersonation" in indicator_ids and homo["impersonated_brand"]:
+            brand = homo["impersonated_brand"]
+            mod_host = re.sub(re.escape(brand), "neutral", anatomy["host"], flags=re.IGNORECASE)
+            mod_url = f"{scheme}://{mod_host}{path}{query}"
+            _add_cf(
+                "Brand Impersonation in Domain",
+                mod_url,
+                lambda o, m, d: f"Replacing '{brand}' in the host with a neutral label recalculates risk from {o}/100 to {m}/100 (-{d} pts). Note: structural edits alone do not verify domain legitimacy."
+            )
+
+        if "userinfo_deception" in indicator_ids and "@" in netloc:
+            mod_netloc = netloc.split("@", 1)[-1]
+            _add_cf(
+                "Credential / Userinfo Masking (@)",
+                f"{scheme}://{mod_netloc}{path}{query}",
+                lambda o, m, d: f"Removing '@' authority masking recalculates risk from {o}/100 to {m}/100 (-{d} pts)."
+            )
+
+        if "homoglyph_attack" in indicator_ids:
+            mod_host = "example.com"
+            _add_cf(
+                "Homoglyph / Punycode Characters",
+                f"{scheme}://{mod_host}{path}{query}",
+                lambda o, m, d: f"Replacing Punycode/Unicode homoglyph host with standard ASCII domain recalculates risk from {o}/100 to {m}/100 (-{d} pts)."
+            )
+
+        if "credential_keywords" in indicator_ids or "single_keyword" in indicator_ids:
+            mod_url = anatomy["normalized_url"]
+            for kw in matched_keywords:
+                mod_url = re.sub(re.escape(kw), "item", mod_url, flags=re.IGNORECASE)
+            _add_cf(
+                "Credential / Authentication Keywords",
+                mod_url,
+                lambda o, m, d: f"Removing sensitive keywords ({', '.join(matched_keywords[:3])}) recalculates risk from {o}/100 to {m}/100 (-{d} pts)."
+            )
+
+        if "subdomain_depth" in indicator_ids and anatomy["domain"]:
+            _add_cf(
+                "Deep Subdomain Nesting",
+                f"{scheme}://{anatomy['domain']}{path}{query}",
+                lambda o, m, d: f"Collapsing nested subdomains to root domain '{anatomy['domain']}' recalculates risk from {o}/100 to {m}/100 (-{d} pts)."
+            )
+
+        if "ip_host" in indicator_ids or "ip_host_internal" in indicator_ids:
+            _add_cf(
+                "Raw IP Address Host",
+                f"{scheme}://portal.example.com{path}{query}",
+                lambda o, m, d: f"Replacing raw IP host with a standard DNS domain recalculates risk from {o}/100 to {m}/100 (-{d} pts)."
+            )
+
+        if "insecure_http" in indicator_ids:
+            mod_url = re.sub(r'^http://', 'https://', anatomy["normalized_url"], flags=re.IGNORECASE)
+            _add_cf(
+                "Missing TLS/HTTPS Encryption",
+                mod_url,
+                lambda o, m, d: f"Enforcing HTTPS transport recalculates risk from {o}/100 to {m}/100 (-{d} pts; phishing domains can still use HTTPS)."
+            )
+
+        if "suspicious_tld" in indicator_ids and anatomy["tld"]:
+            mod_host = anatomy["host"][:-len(anatomy["tld"])] + ".com" if anatomy["host"].endswith(anatomy["tld"]) else anatomy["host"]
+            _add_cf(
+                "High-Risk TLD Extension",
+                f"{scheme}://{mod_host}{path}{query}",
+                lambda o, m, d: f"Replacing '{anatomy['tld']}' with '.com' recalculates risk from {o}/100 to {m}/100 (-{d} pts)."
+            )
 
     if not counterfactuals:
         counterfactuals.append({
             "factor": "Clean Canonical Structure",
+            "original_risk": risk_score,
+            "modified_risk": risk_score,
             "delta_risk": 0,
-            "explanation": "URL follows standard web navigation hierarchy with no malicious structural drivers requiring mitigation."
+            "explanation": f"Risk score is {risk_score}/100 with no active malicious structural drivers requiring mitigation."
         })
 
     # Multi-model consensus comparison
