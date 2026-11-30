@@ -185,11 +185,15 @@ class PhishingMLModel:
                     is_suspicious = tok_lower in SUSPICIOUS_KEYWORDS
                     is_brand = any(b in tok_lower for b in TARGET_BRANDS)
                     
-                    if is_suspicious:
+                    if tok_lower == "https":
+                        weight = 0.20
+                    elif tok_lower == "http":
+                        weight = 0.82
+                    elif is_suspicious:
                         weight = 0.88 + (0.05 * (idx % 2))
                     elif is_brand:
                         weight = 0.76
-                    elif tok_clean in ["@", "%", "=", "?", "-", "http", "https"]:
+                    elif tok_clean in ["@", "%", "=", "?", "-"]:
                         weight = 0.65
                     else:
                         weight = min(0.55, 0.15 + (len(tok_clean) * 0.03))

@@ -274,6 +274,106 @@ def probe_live_url(host: str, normalized_url: str) -> Dict[str, Any]:
 def tokenize_url(raw_url: str, model_name: str = "DistilBERT") -> List[Dict[str, Any]]:
     return ml_engine.tokenize_url(raw_url)
 
+def compute_feature_attributions(
+    raw_url: str,
+    anatomy: Dict[str, Any],
+    homo: Dict[str, Any],
+    tokens: List[Dict[str, Any]],
+    ml_prob: float,
+) -> List[Dict[str, Any]]:
+    """
+    Compute independent, mathematically grounded anomaly/attribution scores (0-100%)
+    for each of the 5 Explainable AI dimensions directly from URL features and
+    model outputs (no classification-based hardcoding or artificial floors).
+    """
+    # 1. Transformer Contextual Token Attention
+    # Share of total token attention mass concentrated on suspicious/insecure tokens,
+    # blended with the trained classifier's phishing probability.
+    if tokens:
+        total_attn = sum(float(t.get("attention_weight", 0.0)) for t in tokens)
+        high_risk_attn = sum(
+            float(t.get("attention_weight", 0.0))
+            for t in tokens
+            if t.get("is_suspicious")
+            or t.get("token", "").lower() == "http"
+            or t.get("token", "") in ("@", "%")
+        )
+        attn_share = (high_risk_attn / total_attn) if total_attn > 0 else 0.0
+    else:
+        attn_share = 0.0
+    token_attention_pct = round(min(100.0, max(0.0, (0.65 * min(1.0, attn_share * 1.4) + 0.35 * ml_prob) * 100.0)))
+
+    # 2. Targeted Brand Impersonation Proximity
+    # Derived directly from Levenshtein/impersonation similarity when unauthorized brand usage is detected.
+    if homo.get("impersonated_brand"):
+        brand_pct = round(min(100.0, max(0.0, float(homo.get("similarity_score", 0.0)) * 100.0)))
+    else:
+        brand_pct = 0
+
+    # 3. Punycode & Homoglyph Anomaly
+    if homo.get("has_homoglyphs"):
+        punycode_pct = round(min(100.0, 75.0 + float(homo.get("similarity_score", 0.0)) * 25.0))
+    elif homo.get("is_punycode"):
+        punycode_pct = 85 if homo.get("impersonated_brand") else 60
+    else:
+        punycode_pct = 0
+
+    # 4. Subdomain Depth & Path Obfuscation
+    # Standard single 'www' subdomain is normal web convention (0 nesting penalty).
+    raw_sub = anatomy.get("subdomain", "") or ""
+    sub_labels = [s for s in raw_sub.split(".") if s and s != "(None)"]
+    effective_depth = 0 if sub_labels == ["www"] else len(sub_labels)
+    subdomain_score = min(1.0, effective_depth / 3.0) * 55.0
+    excess_path_score = min(1.0, max(0, anatomy.get("path_length", 0) - 20) / 60.0) * 25.0
+    query_obfuscation = min(1.0, max(0, anatomy.get("num_params", 0) - 1) / 4.0) * 10.0
+    userinfo_penalty = 20.0 if anatomy.get("has_userinfo") else 0.0
+    subdomain_path_pct = round(min(100.0, subdomain_score + excess_path_score + query_obfuscation + userinfo_penalty))
+
+    # 5. Lexical & Character Entropy
+    # Standard English/ASCII URLs naturally fall in ~3.2-3.95 bits/char due to 'https://' + domain letters.
+    # Anomaly is measured as excess entropy above normal baseline (3.95 -> 4.85 bits),
+    # multi-hyphen domain obfuscation, and non-syntactic special characters / excess digits.
+    entropy = float(anatomy.get("entropy", 0.0))
+    excess_entropy = min(1.0, max(0.0, (entropy - 3.95) / (4.85 - 3.95))) * 55.0
+    host_hyphens_score = min(1.0, (anatomy.get("host", "") or "").count("-") / 3.0) * 25.0
+    non_std_chars = sum(1 for c in raw_url if c in "@%=?&;$!*+")
+    excess_digits = max(0, int(anatomy.get("digits_count", 0)) - 4)
+    char_anomaly = min(1.0, (non_std_chars + excess_digits * 0.5) / 6.0) * 20.0
+    lexical_entropy_pct = round(min(100.0, excess_entropy + host_hyphens_score + char_anomaly))
+
+    return [
+        {
+            "key": "token_attention",
+            "label": "Transformer Contextual Token Attention",
+            "pct": token_attention_pct,
+            "desc": "Suspicious token attention share & ML probability"
+        },
+        {
+            "key": "brand_impersonation",
+            "label": "Targeted Brand Impersonation Proximity",
+            "pct": brand_pct,
+            "desc": "Unauthorized brand similarity vs trusted roots"
+        },
+        {
+            "key": "punycode_homoglyph",
+            "label": "Punycode & Homoglyph Anomaly",
+            "pct": punycode_pct,
+            "desc": "Lookalike Unicode glyph & IDN (xn--) detection"
+        },
+        {
+            "key": "subdomain_path",
+            "label": "Subdomain Depth & Path Obfuscation",
+            "pct": subdomain_path_pct,
+            "desc": "Hierarchy nesting, userinfo (@) & query depth"
+        },
+        {
+            "key": "lexical_entropy",
+            "label": "Lexical & Character Entropy",
+            "pct": lexical_entropy_pct,
+            "desc": "Excess Shannon entropy above URL baseline & symbol density"
+        },
+    ]
+
 def evaluate_url(raw_url: str, model_name: str = "DistilBERT") -> Dict[str, Any]:
     start_time = time.time()
     anatomy = parse_url_anatomy(raw_url)
