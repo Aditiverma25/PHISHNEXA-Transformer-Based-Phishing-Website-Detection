@@ -712,13 +712,22 @@ def evaluate_url(raw_url: str, model_name: str = "DistilBERT") -> Dict[str, Any]
             )
 
     if not counterfactuals:
-        counterfactuals.append({
-            "factor": "Clean Canonical Structure",
-            "original_risk": risk_score,
-            "modified_risk": risk_score,
-            "delta_risk": 0,
-            "explanation": f"Risk score is {risk_score}/100 with no active malicious structural drivers requiring mitigation."
-        })
+        if prediction == "LEGITIMATE":
+            counterfactuals.append({
+                "factor": "Clean Canonical Structure",
+                "original_risk": risk_score,
+                "modified_risk": risk_score,
+                "delta_risk": 0,
+                "explanation": f"Risk score is {risk_score}/100 with no active malicious structural drivers requiring mitigation."
+            })
+        else:
+            counterfactuals.append({
+                "factor": "Multi-Factor Risk Interaction",
+                "original_risk": risk_score,
+                "modified_risk": risk_score,
+                "delta_risk": 0,
+                "explanation": f"Risk score remains {risk_score}/100 under single-factor edits because multiple structural risk factors interact."
+            })
 
     # Multi-model consensus comparison
     consensus = {
