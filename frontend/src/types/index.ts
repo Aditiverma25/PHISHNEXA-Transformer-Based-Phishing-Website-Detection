@@ -54,6 +54,8 @@ export interface ThreatIndicatorItem {
 
 export interface CounterfactualItem {
   factor: string;
+  original_risk?: number;
+  modified_risk?: number;
   delta_risk: number;
   explanation: string;
 }
@@ -77,6 +79,7 @@ export interface FeatureAttributionItem {
   key: string;
   label: string;
   pct: number;
+  rf_shap_delta?: number;
   desc: string;
 }
 

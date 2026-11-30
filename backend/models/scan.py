@@ -79,6 +79,7 @@ class ScanResult(BaseModel):
     robustness_score: float
     homoglyph_analysis: Dict[str, Any]
     feature_attributions: Optional[List[Dict[str, Any]]] = None
+    ml_explanation: Optional[Dict[str, Any]] = None
     user_id: Optional[str] = None
     feedback: Optional[str] = None
 

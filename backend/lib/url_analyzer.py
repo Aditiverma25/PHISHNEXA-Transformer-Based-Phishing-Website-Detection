@@ -770,6 +770,7 @@ def evaluate_url(raw_url: str, model_name: str = "DistilBERT") -> Dict[str, Any]
         "robustness_score": robustness_score,
         "homoglyph_analysis": homo,
         "feature_attributions": feature_attributions,
+        "ml_explanation": ml_explanation,
         "live_probe": live_probe
     }
 
